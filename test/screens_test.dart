@@ -111,7 +111,7 @@ void main() {
     await show('18-Addresses', const Addresses(checkout: true));
     await show('19-Address', const AddressForm());
     await show('20-Slots', const Slots());
-    s.slot = 'Tomorrow • 10:00 – 12:00';
+    s.schedule(DateTime.now().add(const Duration(days: 1)));
     await show('21-Review', const Review());
     await show('22-Payment', const Payment());
     final o = s.checkout()!;
@@ -138,6 +138,8 @@ void main() {
     await show('33-Shop-settings', const ShopForm());
     await show('34-New-product', const ProductForm());
     await show('35-Manage-orders', const Orders());
+    s.saveRider('Test rider', '9000000099');
+    s.assign(o, s.riders.first);
     await show('36-Update-status', OrderDetails(o));
     await show('37-Respond', Thread(s.tickets.first));
     s.advance(o);

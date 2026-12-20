@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'store.dart';
 part 'components.dart';
 part 'owner.dart';
+part 'riders.dart';
 part 'access.dart';
 part 'location.dart';
 part 'catalog.dart';

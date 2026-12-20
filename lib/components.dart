@@ -95,6 +95,53 @@ Widget link(String name, IconData icon, VoidCallback tap, [String? sub]) =>
       trailing: const Icon(Icons.chevron_right),
       onTap: tap,
     );
+
+// Preserve an address typed by the user when moving a pin. Let them explicitly
+// replace it with the detected address when the two differ.
+class PinAddressField extends StatelessWidget {
+  final TextEditingController controller;
+  final Pin? pin;
+  final bool shop;
+  const PinAddressField(
+    this.controller,
+    this.pin, {
+    this.shop = false,
+    super.key,
+  });
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      TextFormField(
+        controller: controller,
+        minLines: 1,
+        maxLines: 3,
+        keyboardType: TextInputType.streetAddress,
+        decoration: InputDecoration(
+          labelText: shop ? 'Shop address' : 'House, street and landmark',
+          prefixIcon: const Icon(Icons.place_outlined),
+        ),
+      ),
+      if (pin != null)
+        ValueListenableBuilder<TextEditingValue>(
+          valueListenable: controller,
+          builder: (_, value, child) => value.text.trim() == pin!.addressText
+              ? Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: hint(
+                    'Filled from your pin. Edit to add a building or landmark.',
+                  ),
+                )
+              : TextButton(
+                  onPressed: () => controller.text = pin!.addressText,
+                  child: const Text('Use address from pin'),
+                ),
+        ),
+      gap,
+    ],
+  );
+}
+
 Widget field(
   String label,
   ValueChanged<String> changed, {

@@ -4,6 +4,58 @@ part of 'main.dart';
 bool fetchStreetTiles = true;
 const tirurCentre = LatLng(10.914, 75.923);
 
+// These are search starting points. Eligibility always uses the selected pin.
+const _towns = {
+  'Tirur': tirurCentre,
+  'Calicut (Kozhikode)': LatLng(11.2588, 75.7804),
+  'Tanur': LatLng(10.983, 75.875),
+  'Wadakkanchery': LatLng(10.655, 76.244),
+  'Kottakkal': LatLng(11.0, 75.99),
+  'Malappuram': LatLng(11.051, 76.071),
+  'Manjeri': LatLng(11.12, 76.12),
+  'Thrissur': LatLng(10.5276, 76.2144),
+  'Kochi': LatLng(9.9816, 76.2999),
+  'Kannur': LatLng(11.8745, 75.3704),
+};
+
+// Coordinates remain authoritative. The address is an editable suggestion.
+extension PinAddress on Pin {
+  String get addressText {
+    if (label == 'Current location' || label == 'Map pin' || label.isEmpty) {
+      return "${district ?? 'Pinned location'} (${point.latitude.toStringAsFixed(5)}, ${point.longitude.toStringAsFixed(5)})";
+    }
+    return label;
+  }
+}
+
+Future<Pin> describePin(LatLng point) async {
+  final fallback = Pin('Map pin', point);
+  try {
+    final places = await geo
+        .placemarkFromCoordinates(point.latitude, point.longitude)
+        .timeout(const Duration(seconds: 5));
+    for (final place in places) {
+      final parts = <String>[];
+      for (final part in [
+        place.street,
+        place.thoroughfare,
+        place.subLocality,
+        place.locality,
+        place.postalCode,
+      ]) {
+        final text = part?.trim() ?? '';
+        if (text.isNotEmpty &&
+            !parts.join(', ').toLowerCase().contains(text.toLowerCase()))
+          parts.add(text);
+      }
+      if (parts.isNotEmpty) return Pin(parts.join(', '), point);
+    }
+  } catch (_) {
+    // GPS and district validation work even when the address service is offline.
+  }
+  return Pin(fallback.addressText, point);
+}
+
 class Location extends StatefulWidget {
   final String? ownerDistrict;
   final Pin? initial;
@@ -23,37 +75,92 @@ class Location extends StatefulWidget {
 class _LocationState extends State<Location> {
   final map = MapController();
   final search = TextEditingController();
+  final searchFocus = FocusNode();
+  bool approximate = false;
+  bool resolving = false;
+  int request = 0;
+  String get query =>
+      search.text.trim().toLowerCase().replaceFirst('thirur', 'tirur');
+  Iterable<String> get matches =>
+      _towns.keys.where((name) => name.toLowerCase().contains(query));
+  void town(String name) => select(Pin(name, _towns[name]!), focus: true);
+  void changePlace() {
+    request++;
+    resolving = false;
+    setState(() {
+      pin = null;
+      warning = null;
+      settings = edited = approximate = false;
+      search.clear();
+    });
+    searchFocus.requestFocus();
+  }
+
   bool get owner => widget.ownerDistrict != null;
   late Pin? pin = widget.initial ?? (owner ? null : context.store.destination);
   String? warning;
   bool busy = false, settings = false, edited = false, serviceOff = false;
   @override
   void dispose() {
+    searchFocus.dispose();
     search.dispose();
     map.dispose();
     super.dispose();
   }
 
-  void select(Pin value, {bool focus = false}) {
-    if (!mounted) return;
+  Future<void> locatePin(
+    LatLng point, {
+    bool focus = false,
+    bool coarse = false,
+  }) async {
+    select(Pin('Map pin', point), focus: focus, coarse: coarse);
+    if (coarse) return;
+    final current = ++request;
+    setState(() => resolving = true);
+    final named = await describePin(point);
+    if (!mounted || current != request) return;
     setState(() {
+      resolving = false;
+      pin = named;
+      search.text = named.label;
+      if (named.label == Pin('Map pin', point).addressText) {
+        warning =
+            'Street name unavailable. Your exact pin is saved as coordinates. You can confirm it now.';
+      }
+    });
+  }
+
+  void select(Pin value, {bool focus = false, bool coarse = false}) {
+    if (!mounted) return;
+    searchFocus.unfocus();
+    setState(() {
+      request++;
+      resolving = false;
+      approximate = coarse;
       pin = value;
       warning = null;
       settings = false;
       edited = false;
-      search.clear();
+      search.text = value.label == "Map pin" ? "" : value.label;
     });
     if (focus)
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) map.move(value.point, 15);
+        if (mounted) map.move(value.point, coarse ? 13 : 15);
       });
   }
 
   Future<void> lookup({bool gps = false}) async {
     if (busy) return;
+    if (!gps && query.isNotEmpty && matches.length == 1) {
+      town(matches.first);
+      return;
+    }
     FocusScope.of(context).unfocus();
     setState(() {
+      request++;
+      resolving = false;
       busy = true;
+      approximate = false;
       serviceOff = false;
       warning = null;
       settings = false;
@@ -80,19 +187,16 @@ class _LocationState extends State<Location> {
         final pos = await Geolocator.getCurrentPosition(
           locationSettings: const LocationSettings(
             accuracy: LocationAccuracy.high,
-            timeLimit: Duration(seconds: 18),
+            timeLimit: Duration(seconds: 13),
           ),
         );
         if (!mounted) return;
         final point = LatLng(pos.latitude, pos.longitude);
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) map.move(point, 16);
-        });
-        if (pos.accuracy > 100) {
-          warning = 'GPS is approximate. Tap the exact entrance to confirm.';
-          return;
-        }
-        select(Pin('Current location', point));
+        await locatePin(
+          point,
+          focus: true,
+          coarse: pos.accuracy > 100 || pos.accuracy <= 0,
+        );
       } else {
         final text = search.text.trim();
         if (text.isEmpty) {
@@ -114,7 +218,9 @@ class _LocationState extends State<Location> {
         );
       }
     } catch (_) {
-      warning = 'Could not locate this address. Try again or tap the map.';
+      warning = gps
+          ? 'No GPS fix. Try again near a window, select a town or tap the map.'
+          : 'No address found. Try a nearby town or tap the map.';
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -131,7 +237,13 @@ class _LocationState extends State<Location> {
               ? null
               : 'Choose a pin in ${widget.ownerDistrict}')
         : s.problem(chosen);
-    final valid = chosen != null && error == null && !busy && !edited;
+    final valid =
+        chosen != null &&
+        error == null &&
+        !approximate &&
+        !busy &&
+        !resolving &&
+        !edited;
     final picking = owner || widget.addressPicker;
     return page(
       owner ? 'Pin your shop' : 'Delivery location',
@@ -152,8 +264,10 @@ class _LocationState extends State<Location> {
           gap,
           TextField(
             controller: search,
-            enabled: !busy,
+            focusNode: searchFocus,
+            enabled: !busy && !resolving,
             onChanged: (v) => setState(() {
+              settings = false;
               edited = v.trim().isNotEmpty;
               warning = null;
             }),
@@ -168,14 +282,35 @@ class _LocationState extends State<Location> {
               ),
             ),
           ),
-          TextButton.icon(
-            onPressed: busy ? null : () => lookup(gps: true),
-            icon: const Icon(Icons.my_location),
-            label: const Text('Use my current location'),
-          ),
           Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (busy) const LinearProgressIndicator(),
+              if (!busy && edited)
+                for (final name in matches.take(3))
+                  ListTile(
+                    leading: const Icon(Icons.place_outlined, color: green),
+                    title: Text(name),
+                    trailing: const Icon(Icons.north_west, size: 18),
+                    onTap: () => town(name),
+                  )
+              else if (!busy && chosen == null)
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final name in _towns.keys.take(2))
+                      ActionChip(
+                        label: Text(name),
+                        onPressed: () => town(name),
+                      ),
+                  ],
+                ),
+              TextButton.icon(
+                onPressed: busy ? null : () => lookup(gps: true),
+                icon: const Icon(Icons.my_location),
+                label: const Text('Use my current location'),
+              ),
+              if (busy || resolving) const LinearProgressIndicator(),
+              if (resolving) hint('Finding the address for your pin…'),
               if (warning != null)
                 Text(
                   warning!,
@@ -190,12 +325,52 @@ class _LocationState extends State<Location> {
                     serviceOff ? 'Open location settings' : 'Open app settings',
                   ),
                 ),
+              if (chosen != null && !edited && !resolving) ...[
+                panel(
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      title(
+                        resolving
+                            ? 'Locating pin…'
+                            : approximate
+                            ? 'Approximate location'
+                            : owner
+                            ? error ?? 'Shop pin in district'
+                            : valid
+                            ? 'Delivery available'
+                            : 'Delivery unavailable',
+                        17,
+                      ),
+                      hint(
+                        "${chosen.label} • ${chosen.district ?? 'Outside Kerala'}",
+                      ),
+                      if (!owner)
+                        Text(
+                          '${zone!.store.kmTo(chosen).toStringAsFixed(1)} km from shop',
+                        ),
+                      if (approximate)
+                        const Text(
+                          'Tap your exact entrance on the map to check this pin.',
+                        )
+                      else if (!owner && error != null)
+                        Text(error)
+                      else if (_towns.containsKey(chosen.label))
+                        const Text(
+                          'Town centre selected. Tap the map to adjust the pin.',
+                        ),
+                    ],
+                  ),
+                  color: valid ? mint : const Color(0xfffff1db),
+                ),
+                const SizedBox(height: 10),
+              ],
             ],
           ),
           ClipRRect(
             borderRadius: radiusCorners,
             child: SizedBox(
-              height: 252,
+              height: 274,
               child: FlutterMap(
                 mapController: map,
                 options: MapOptions(
@@ -209,11 +384,13 @@ class _LocationState extends State<Location> {
                       ? 14
                       : owner
                       ? 8
-                      : 11,
+                      : radius == 10
+                      ? 10.4
+                      : 11.4,
                   minZoom: 5,
                   maxZoom: 19,
                   onTap: (_, point) {
-                    if (!busy) select(Pin('Map pin', point));
+                    if (!busy) locatePin(point);
                   },
                 ),
                 children: [
@@ -301,33 +478,9 @@ class _LocationState extends State<Location> {
           ),
           gap,
           hint(
-            'Tap the exact entrance. A town search may point to the town centre.',
+            'Tap the map to move your pin. The green circle shows the shop’s delivery radius.',
           ),
           gap,
-          if (chosen != null && !edited)
-            panel(
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  title(
-                    error ??
-                        (owner ? 'Shop pin in district' : 'Delivery available'),
-                    17,
-                  ),
-                  hint(
-                    "${chosen.label} • ${chosen.district ?? 'Outside Kerala'}",
-                  ),
-                  if (!owner)
-                    Text(
-                      '${zone!.store.kmTo(chosen).toStringAsFixed(2)} km from shop',
-                    ),
-                  hint(
-                    '${chosen.point.latitude.toStringAsFixed(5)}, ${chosen.point.longitude.toStringAsFixed(5)}',
-                  ),
-                ],
-              ),
-              color: valid ? mint : const Color(0xfffff1db),
-            ),
           if (!picking) ...[
             TextButton(
               onPressed: busy
@@ -347,13 +500,17 @@ class _LocationState extends State<Location> {
         ],
       ],
       bottom: action(
-        owner
-            ? 'Confirm shop pin'
-            : valid
-            ? 'Confirm delivery pin'
-            : chosen == null || edited
-            ? 'Select a location'
-            : 'Delivery unavailable',
+        valid
+            ? (owner ? 'Confirm shop pin' : 'Confirm delivery pin')
+            : resolving
+            ? 'Finding address…'
+            : busy
+            ? 'Finding location…'
+            : edited
+            ? 'Search for this place'
+            : chosen == null
+            ? 'Search for a location'
+            : 'Choose another location',
         valid
             ? () {
                 if (picking) {
@@ -363,7 +520,11 @@ class _LocationState extends State<Location> {
                   context.root(const Market());
                 }
               }
-            : null,
+            : busy || resolving || (!owner && zone == null)
+            ? null
+            : edited
+            ? () => lookup()
+            : changePlace,
       ),
     );
   }

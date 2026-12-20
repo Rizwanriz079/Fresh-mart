@@ -23,11 +23,20 @@ class Confirmed extends StatelessWidget {
           gap,
           Text(order['slot']),
           gap,
+          if (order['discount'] > 0)
+            money('Order discount', -order['discount']),
           money('Total', order['total']),
+          if (Store.spent(order) > 0)
+            hint(
+              "${Store.spent(order)} points used • ₹${order['rewardDiscount']} saved",
+            ),
+          hint('Earn ${Store.earned(order)} points after delivery'),
         ],
       ),
       color: mint,
     ),
+    gap,
+    RiderCard(order),
     gap,
     action('Track order', () => context.open(Tracking(order))),
     gap,
@@ -98,6 +107,8 @@ class OrderDetails extends StatelessWidget {
           color: mint,
         ),
         gap,
+        RiderCard(o),
+        gap,
         for (final item in o['items'])
           ListTile(
             contentPadding: EdgeInsets.zero,
@@ -108,8 +119,13 @@ class OrderDetails extends StatelessWidget {
           ),
         const Divider(),
         money('Delivery', o['delivery']),
-        money('Discount', -o['discount']),
+        if (o['discount'] > 0) money('Order discount', -o['discount']),
+        if (Store.spent(o) > 0)
+          money('${Store.spent(o)} points used', -o['rewardDiscount']),
         money('Total', o['total'], bold: true),
+        hint(
+          "${Store.earned(o)} points ${o['stage'] == 3 ? 'earned' : 'pending delivery'}",
+        ),
         hint(o['payment']),
         gap,
         if (!s.admin) ...[
@@ -143,7 +159,12 @@ class OrderDetails extends StatelessWidget {
         ],
       ],
       bottom: s.admin && stage < 3
-          ? action('Mark as ${stages[stage + 1]}', () => s.advance(o))
+          ? stage == 1 && o['rider'] == null
+                ? action(
+                    'Assign rider to dispatch',
+                    () => context.open(AssignRider(o)),
+                  )
+                : action('Mark as ${stages[stage + 1]}', () => s.advance(o))
           : null,
     );
   }
@@ -184,6 +205,8 @@ class Tracking extends StatelessWidget {
         ),
         color: mint,
       ),
+      gap,
+      RiderCard(order),
       gap,
       for (final (i, label) in stages.indexed)
         ListTile(
@@ -289,17 +312,52 @@ class Rewards extends StatelessWidget {
           children: [
             const Icon(Icons.stars_rounded, size: 54, color: green),
             title('${s.points} points', 28),
-            hint('Earn 1 point per ₹10 on delivered orders.'),
+            hint('1 point per ₹10 spent on items after discounts.'),
+            gap,
+            if (s.pointsOnly) ...[
+              LinearProgressIndicator(
+                value: (s.points / Store.unlockPoints).clamp(0.0, 1.0),
+              ),
+              gap,
+              title(
+                s.points < Store.unlockPoints
+                    ? '${Store.unlockPoints - s.points} more points to unlock'
+                    : '₹${s.points ~/ Store.pointsPerRupee} in rewards',
+                16,
+              ),
+            ],
+            title(s.offerLabel, 16),
+            if (s.pendingPoints > 0)
+              hint('${s.pendingPoints} points pending delivery'),
+            gap,
+            hint(
+              s.pointsOnly
+                  ? 'Unlock at 100 points. Every 10 points saves ₹1. Delivery fees do not count towards the minimum.'
+                  : 'This shop currently applies discounts automatically. Your points stay in your account until redemption is enabled.',
+            ),
           ],
         ),
         color: mint,
       ),
       section('Points history'),
-      for (final o in s.myOrders.where((o) => o['stage'] == 3))
+      if (s.myOrders.isEmpty) hint('Your first order will appear here.'),
+      for (final o in s.myOrders) ...[
+        if (Store.spent(o) > 0)
+          ListTile(
+            leading: const Icon(Icons.redeem, color: green),
+            title: Text("Order #${o['id']} • ₹${o['rewardDiscount']} saved"),
+            trailing: Text('−${Store.spent(o)} pts'),
+          ),
         ListTile(
+          leading: Icon(
+            o['stage'] == 3 ? Icons.stars_rounded : Icons.schedule,
+            color: green,
+          ),
           title: Text("Order #${o['id']}"),
-          trailing: Text("+${o['total'] ~/ 10} pts"),
+          subtitle: Text(o['stage'] == 3 ? 'Earned' : 'Pending delivery'),
+          trailing: Text("+${Store.earned(o)} pts"),
         ),
+      ],
       link(
         'Browse coupons',
         Icons.sell_outlined,

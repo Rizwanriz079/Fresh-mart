@@ -3,6 +3,10 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'dart:math' show min;
+
+part 'dispatch.dart';
+
 typedef Json = Map<String, dynamic>;
 const categories = [
   'Vegetables',
@@ -15,10 +19,7 @@ const categories = [
   'Other',
 ];
 const stages = ['Confirmed', 'Packed', 'Out for delivery', 'Delivered'];
-const offers = {
-  'FRESH10': '10% off from ₹500',
-  'FREEDEL': 'Free delivery from ₹200',
-};
+const offers = {'FREEDEL': 'Free delivery from ₹200'};
 String newId() => DateTime.now().microsecondsSinceEpoch.toString();
 String keyOf(String input) => input.trim().toLowerCase();
 
@@ -92,6 +93,7 @@ class Store extends ChangeNotifier {
       final pin = Pin.read(shop['pin']);
       if (pin?.district != null) zone = DeliveryZone(pin!, shop['radius']);
       accounts = data['accounts'];
+      riders = List<Json>.from(data['riders'] ?? []);
       orders = List<Json>.from(data['orders']);
       tickets = List<Json>.from(data['tickets']);
       reviews = List<Json>.from(data['reviews'] ?? []);
@@ -107,6 +109,9 @@ class Store extends ChangeNotifier {
       payment = 'Cash on delivery';
   Json shop = {}, accounts = {};
   List<Product> products = [];
+  List<Json> riders = [];
+  bool instant = false;
+  DateTime? scheduledAt;
   List<Json> orders = [], tickets = [], reviews = [];
   Map<String, int> cart = {};
   Set<String> favourites = {};
@@ -135,9 +140,71 @@ class Store extends ChangeNotifier {
       orders.where((o) => admin || o['user'] == user).toList();
   List<Json> get addresses =>
       List<Json>.from(accounts[user]?['addresses'] ?? []);
-  int get points => myOrders
+  // Orders are the ledger. Legacy orders earned on their full paid total.
+  static const unlockPoints = 100, pointsPerRupee = 10;
+  static int spent(Json o) => o['pointsUsed'] ?? 0;
+  static int earned(Json o) => o['pointsEarned'] ?? (o['total'] as int) ~/ 10;
+  int get points => customer
+      ? myOrders.fold<int>(
+          0,
+          (balance, o) =>
+              balance + (o['stage'] == 3 ? earned(o) : 0) - spent(o),
+        )
+      : 0;
+  int get pendingPoints => myOrders
+      .where((o) => o['stage'] != 3)
+      .fold<int>(0, (n, o) => n + earned(o));
+  int get automaticSavings => orders
+      .where((o) => o['stage'] == 3 && o.containsKey('offerRate'))
+      .fold<int>(0, (n, o) => n + (o['discount'] as int));
+  int get rewardsGiven => orders
       .where((o) => o['stage'] == 3)
-      .fold<int>(0, (sum, o) => sum + (o['total'] as int) ~/ 10);
+      .fold<int>(0, (n, o) => n + (o['rewardDiscount'] as int? ?? 0));
+  int get offerMinimum => shop['offerMinimum'] ?? 1000;
+  int get offerRate => shop['offerRate'] ?? 10;
+  bool get pointsOnly => shop['pointsOnly'] ?? false;
+  String get offerLabel => pointsOnly
+      ? 'Use points for up to $offerRate% off from ₹$offerMinimum'
+      : '$offerRate% off from ₹$offerMinimum • Applied automatically';
+  void setOffer({
+    required int minimum,
+    required int rate,
+    required bool requirePoints,
+  }) {
+    if (!admin) throw StateError('Owner only');
+    if (minimum < 1 ||
+        minimum > 999999 ||
+        rate < 1 ||
+        rate > 100 ||
+        minimum * rate < 100) {
+      throw ArgumentError('Check minimum and percentage');
+    }
+    shop.addAll({
+      'offerMinimum': minimum,
+      'offerRate': rate,
+      'pointsOnly': requirePoints,
+    });
+    _redeem = false;
+    save();
+  }
+
+  // Eligibility is computed from merchandise only, before any delivery charges.
+  int get offerSavings =>
+      subtotal >= offerMinimum ? subtotal * offerRate ~/ 100 : 0;
+  int get redeemable {
+    final available = points;
+    if (!pointsOnly || available < unlockPoints) return 0;
+    return min(available ~/ pointsPerRupee, offerSavings);
+  }
+
+  bool _redeem = false;
+  int get rewardDiscount => _redeem ? redeemable : 0;
+  int get newPoints => (subtotal - discount - rewardDiscount) ~/ 10;
+  void useRewards(bool enabled) {
+    _redeem = enabled && redeemable > 0;
+    notifyListeners();
+  }
+
   void save() {
     if (user.isNotEmpty) {
       accounts[user]['cart'] = cart;
@@ -152,6 +219,7 @@ class Store extends ChangeNotifier {
 
         'accounts': accounts,
         'products': products,
+        'riders': riders,
         'orders': orders,
         'tickets': tickets,
         'reviews': reviews,
@@ -198,7 +266,10 @@ class Store extends ChangeNotifier {
   }
 
   void clearCheckout() {
+    _redeem = false;
     address = '';
+    instant = false;
+    scheduledAt = null;
     slot = '';
     coupon = '';
     payment = 'Cash on delivery';
@@ -223,6 +294,9 @@ class Store extends ChangeNotifier {
       'pin': delivery.store.toJson(),
       'radius': delivery.radius,
       'open': shop['open'] ?? true,
+      'offerMinimum': offerMinimum,
+      'offerRate': offerRate,
+      'pointsOnly': pointsOnly,
     };
     if (demo && products.isEmpty) products = [...samples];
     zone = delivery;
@@ -244,23 +318,24 @@ class Store extends ChangeNotifier {
     } else if (q <= p.stock || delta < 0) {
       cart[p.id] = q;
     }
+    if (cart.isEmpty) _redeem = false;
     save();
   }
 
   List<Product> get bag => products.where((p) => quantity(p) > 0).toList();
   int get subtotal => bag.fold(0, (s, p) => s + quantity(p) * p.price);
-  int get discount =>
-      coupon == 'FRESH10' && subtotal >= 500 ? subtotal ~/ 10 : 0;
+  int get discount => pointsOnly ? 0 : offerSavings;
   int get delivery =>
       subtotal >= 500 || coupon == 'FREEDEL' && subtotal >= 200 ? 0 : 20;
-  int get total => subtotal - discount + delivery;
+  int get total => subtotal - discount - rewardDiscount + delivery;
   bool get ready =>
       customer &&
       serves &&
       bag.isNotEmpty &&
       bag.every((p) => quantity(p) <= p.stock) &&
       addresses.any((a) => a['id'] == address && acceptsAddress(a)) &&
-      slot.isNotEmpty;
+      slot.isNotEmpty &&
+      timingValid;
   Json? checkout() {
     if (!ready) return null;
     final order = <String, dynamic>{
@@ -269,9 +344,17 @@ class Store extends ChangeNotifier {
       'name': name,
       'address': addresses.firstWhere((a) => a['id'] == address),
       'slot': slot,
+      'mode': instant ? 'instant' : 'scheduled',
+      'scheduledAt': scheduledAt?.toIso8601String(),
+      if (instant) 'rider': Json.from(availableRiders.first),
       'payment': payment,
       'total': total,
       'discount': discount,
+      'offerRate': offerRate,
+      'offerMinimum': offerMinimum,
+      'rewardDiscount': rewardDiscount,
+      'pointsUsed': rewardDiscount * pointsPerRupee,
+      'pointsEarned': newPoints,
       'delivery': delivery,
       'stage': 0,
       'date': DateTime.now().toIso8601String(),
@@ -288,7 +371,8 @@ class Store extends ChangeNotifier {
   }
 
   void advance(Json order) {
-    if (!admin || order['stage'] >= 3) return;
+    if (!admin || !orders.contains(order) || order['stage'] >= 3) return;
+    if (order['stage'] == 1 && order['rider'] == null) return;
     order['stage']++;
     save();
   }

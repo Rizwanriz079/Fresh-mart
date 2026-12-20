@@ -1,5 +1,7 @@
 import 'package:flutter_map/flutter_map.dart';
+
 import 'locations.dart';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -63,7 +65,14 @@ void main() {
     await tap('Include sample groceries');
     await tap('Create shop');
     expect(s.admin, true);
+    expect(s.shop['street'], 'Main Road');
     expect(s.products.length, 9);
+    // The discount settings put inventory below the first dashboard viewport.
+    await t.scrollUntilVisible(
+      find.text('Tomato'),
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tap('Tomato');
     await enter(0, 'Local tomato');
     await enter(1, '55');
@@ -72,20 +81,22 @@ void main() {
     // Simulate native GPS responses while exercising the actual Flutter UI.
     var fix = outside;
     var allowed = false;
+    var precise = false;
+    var enabled = false;
     const channel = MethodChannel('flutter.baseflow.com/geolocator');
     t.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
       call,
     ) async {
       switch (call.method) {
         case 'isLocationServiceEnabled':
-          return true;
+          return enabled;
         case 'checkPermission':
           return allowed ? 2 : 1;
         case 'getCurrentPosition':
           return {
             'latitude': fix.point.latitude,
             'longitude': fix.point.longitude,
-            'accuracy': 6.0,
+            'accuracy': precise ? 6.0 : 800.0,
             'timestamp': DateTime.now().millisecondsSinceEpoch,
           };
         default:
@@ -93,11 +104,18 @@ void main() {
       }
     });
     await tap('Use my current location');
+    expect(find.text('Open location settings'), findsOneWidget);
+    enabled = true;
+    await tap('Use my current location');
     expect(find.text('Open app settings'), findsOneWidget);
     allowed = true;
     await tap('Use my current location');
+    expect(find.text('Approximate location'), findsOneWidget);
+    expect(find.text('Confirm delivery pin'), findsNothing);
+    await pinCentre();
     expect(find.text('Delivery unavailable'), findsOneWidget);
     expect(s.serves, isFalse);
+    precise = true;
     fix = nearby;
     await tap('Use my current location');
     await tap('Confirm delivery pin');
@@ -121,6 +139,7 @@ void main() {
     await enter(2, 'Hill Street');
     await tap('Save address');
     await tap('Choose delivery time');
+    await tap('Scheduled delivery');
     final now = DateTime.now();
     final tomorrow = DateTime(now.year, now.month, now.day + 1);
     await tap('${tomorrow.day}/${tomorrow.month}/${tomorrow.year}');

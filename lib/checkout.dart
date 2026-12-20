@@ -9,14 +9,66 @@ Widget money(String label, int value, {bool bold = false}) => Padding(
     ],
   ),
 );
+
+class RedeemPoints extends StatelessWidget {
+  const RedeemPoints({super.key});
+  @override
+  Widget build(BuildContext context) {
+    final s = context.watch<Store>();
+    if (s.subtotal < s.offerMinimum)
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: panel(
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              title('Add ₹${s.offerMinimum - s.subtotal} more', 16),
+              hint(s.offerLabel),
+              const SizedBox(height: 8),
+              LinearProgressIndicator(value: s.subtotal / s.offerMinimum),
+            ],
+          ),
+          color: mint,
+        ),
+      );
+    if (!s.pointsOnly) return const SizedBox.shrink();
+    if (!s.customer) return hint('Log in to redeem reward points.');
+    final saving = s.redeemable;
+    final balance = s.points;
+    final needed = Store.unlockPoints - balance;
+    return Card(
+      elevation: 0,
+      color: mint,
+      margin: const EdgeInsets.only(bottom: 12),
+      child: SwitchListTile(
+        title: Text(
+          saving > 0
+              ? 'Use ${saving * Store.pointsPerRupee} points • Save ₹$saving'
+              : '$balance reward points',
+          style: const TextStyle(fontWeight: FontWeight.bold),
+        ),
+        subtitle: Text(
+          needed > 0
+              ? 'Earn $needed more points to unlock rewards.'
+              : '$balance points available. Save up to ${s.offerRate}% on items.',
+        ),
+        value: s.rewardDiscount > 0,
+        onChanged: saving > 0 ? s.useRewards : null,
+      ),
+    );
+  }
+}
+
 Widget bill(Store s) => panel(
   Column(
     children: [
       money('Items', s.subtotal),
       money('Delivery', s.delivery),
-      if (s.discount > 0) money('Discount', -s.discount),
+      if (s.discount > 0) money('${s.offerRate}% order discount', -s.discount),
+      if (s.rewardDiscount > 0) money('Reward savings', -s.rewardDiscount),
       const Divider(),
       money('Total', s.total, bold: true),
+      if (s.customer) hint('Earn ${s.newPoints} points after delivery'),
     ],
   ),
   color: mint,
@@ -63,6 +115,7 @@ class Cart extends StatelessWidget {
                 Icons.local_offer_outlined,
                 () => context.open(const Coupons()),
               ),
+              const RedeemPoints(),
               bill(s),
               gap,
               if (!s.serves)
@@ -95,8 +148,7 @@ class Coupons extends StatelessWidget {
     final s = context.watch<Store>();
     String code = '';
     void apply(String value) {
-      if (!offers.containsKey(value) ||
-          s.subtotal < (value == 'FRESH10' ? 500 : 200))
+      if (!offers.containsKey(value) || s.subtotal < 200)
         return context.note('Invalid code or minimum spend not reached.');
       if (value == 'FREEDEL' && s.subtotal >= 500)
         return context.note('Delivery is already free.');
@@ -106,6 +158,8 @@ class Coupons extends StatelessWidget {
     }
 
     return page('Coupons', [
+      hint(s.offerLabel),
+      gap,
       field('Enter code', (v) => code = v.trim().toUpperCase()),
       action('Apply', () => apply(code)),
       gap,
@@ -124,8 +178,14 @@ class Coupons extends StatelessWidget {
   }
 }
 
-String addressLabel(Json a) =>
-    '${a['street']}, ${a['area']}\n${a['name']} • ${a['phone']}';
+String addressLabel(Json a) {
+  final street = a['street'] as String;
+  final area = a['area'] as String;
+  final address = street.toLowerCase().contains(area.toLowerCase())
+      ? street
+      : '$street, $area';
+  return "$address\n${a['name']} • ${a['phone']}";
+}
 
 class Addresses extends StatelessWidget {
   final bool checkout;
@@ -193,12 +253,21 @@ class AddressForm extends StatefulWidget {
 
 class _AddressFormState extends State<AddressForm> {
   late final a = widget.item;
+  late final addressController = TextEditingController(
+    text: a?['street'] ?? place?.addressText ?? '',
+  );
+  String get street => addressController.text;
+  @override
+  void dispose() {
+    addressController.dispose();
+    super.dispose();
+  }
+
   late Pin? place = a == null ? context.store.destination : Pin.read(a?['pin']);
   late String name = a?['name'] ?? context.store.name,
       phone =
           a?['phone'] ??
           (context.store.user.contains('@') ? '' : context.store.user),
-      street = a?['street'] ?? '',
       type = a?['type'] ?? 'Home';
   @override
   Widget build(BuildContext context) {
@@ -219,12 +288,7 @@ class _AddressFormState extends State<AddressForm> {
           initial: phone,
           type: TextInputType.phone,
         ),
-        field(
-          'House, street and landmark',
-          (v) => street = v,
-          initial: street,
-          lines: 3,
-        ),
+        PinAddressField(addressController, place),
         panel(
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -243,7 +307,12 @@ class _AddressFormState extends State<AddressForm> {
                           Location(initial: place, addressPicker: true),
                     ),
                   );
-                  if (mounted && picked != null) setState(() => place = picked);
+                  if (mounted && picked != null)
+                    setState(() {
+                      if (street.trim().isEmpty || street == place?.addressText)
+                        addressController.text = picked.addressText;
+                      place = picked;
+                    });
                 },
                 icon: const Icon(Icons.pin_drop_outlined),
                 label: const Text('Check or move delivery pin'),
@@ -289,6 +358,7 @@ class Slots extends StatefulWidget {
 }
 
 class _SlotsState extends State<Slots> {
+  bool scheduling = false;
   final now = DateTime.now();
   late int day = now.hour >= 18 ? 1 : 0;
   @override
@@ -299,23 +369,60 @@ class _SlotsState extends State<Slots> {
     ];
     String date(DateTime d) => '${d.day}/${d.month}/${d.year}';
     return page('Delivery time', [
-      section('Choose a day'),
-      choices(
-        days.map(date),
-        date(days[day]),
-        (v) => setState(() => day = days.indexWhere((d) => date(d) == v)),
+      title('How soon do you need it?'),
+      gap,
+      panel(
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.bolt, color: green, size: 32),
+          title: title('Instant delivery', 17),
+          subtitle: hint(
+            s.availableRiders.isEmpty
+                ? 'No rider available right now. Choose a scheduled slot.'
+                : 'As soon as possible • A rider is available',
+          ),
+          enabled: s.availableRiders.isNotEmpty,
+          trailing: const Icon(Icons.chevron_right),
+          onTap: s.availableRiders.isEmpty
+              ? null
+              : () {
+                  s.chooseInstant();
+                  context.open(const Review());
+                },
+        ),
+        color: s.availableRiders.isEmpty ? Colors.white : mint,
       ),
       gap,
-      section('Available slots'),
-      if (day == 0 && now.hour >= 18)
-        hint('No more slots today. Please choose another day.'),
-      for (final h in [8, 10, 14, 16, 18])
-        if (day > 0 || h > now.hour)
-          link('$h:00 – ${h + 2}:00', Icons.schedule, () {
-            s.slot = '${date(days[day])}  •  $h:00 – ${h + 2}:00';
-            s.save();
-            context.open(const Review());
-          }),
+      panel(
+        link(
+          'Scheduled delivery',
+          Icons.calendar_today_outlined,
+          () => setState(() => scheduling = true),
+          'Pick a day and a two-hour window',
+        ),
+        color: scheduling ? mint : Colors.white,
+      ),
+      if (scheduling) ...[
+        section('Choose a day'),
+        choices(
+          days.map(date),
+          date(days[day]),
+          (v) => setState(() => day = days.indexWhere((d) => date(d) == v)),
+        ),
+        gap,
+        section('Available slots'),
+        if (day == 0 && now.hour >= 18)
+          hint('No more slots today. Please choose another day.'),
+        for (final h in [8, 10, 14, 16, 18])
+          if (day > 0 || h > now.hour)
+            link('$h:00 – ${h + 2}:00', Icons.schedule, () {
+              final start = DateTime(now.year, now.month, now.day + day, h);
+              if (!start.isAfter(DateTime.now()))
+                return context.note('This time has passed. Pick another slot.');
+              s.schedule(start);
+              context.open(const Review());
+            }),
+      ],
     ]);
   }
 }
@@ -336,11 +443,19 @@ class Review extends StatelessWidget {
             addressLabel(s.addresses.firstWhere((a) => a['id'] == s.address)),
           ),
         ),
-        link(s.slot, Icons.schedule, context.back),
+        link(
+          s.slot,
+          s.instant ? Icons.bolt : Icons.schedule,
+          context.back,
+          s.instant
+              ? 'Rider assigned when you place the order.'
+              : 'The shop will assign a rider before dispatch.',
+        ),
         section('Order summary'),
         for (final p in s.bag)
           money('${s.quantity(p)} × ${p.name}', s.quantity(p) * p.price),
         gap,
+        const RedeemPoints(),
         bill(s),
       ],
       bottom: action(
@@ -359,6 +474,8 @@ class Payment extends StatelessWidget {
     return page(
       'Payment',
       [
+        hint(s.slot),
+        gap,
         hint('Demo checkout. No money will be collected.'),
         gap,
         for (final method in [
@@ -385,7 +502,12 @@ class Payment extends StatelessWidget {
         s.ready
             ? () {
                 final order = s.checkout();
-                if (order != null) context.root(Confirmed(order));
+                if (order != null) {
+                  context.root(Confirmed(order));
+                } else {
+                  context.note('Check your delivery time and cart again.');
+                  context.back();
+                }
               }
             : null,
       ),

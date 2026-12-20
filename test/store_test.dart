@@ -30,13 +30,13 @@ void main() {
         'id': '1',
       });
       s.address = '1';
-      s.slot = 'Tomorrow';
+      s.schedule(DateTime.now().add(const Duration(days: 1)));
       expect(s.checkout(), isNull);
       s.setDestination(nearby);
       s.address = '1';
-      s.slot = 'Tomorrow';
+      s.schedule(DateTime.now().add(const Duration(days: 1)));
       s.coupon = 'FRESH10';
-      expect(s.total, 540);
+      expect(s.total, 600);
       final order = s.checkout()!;
       expect(s.checkout(), isNull);
       expect(s.products.single.stock, 20);
@@ -46,6 +46,8 @@ void main() {
       final restored = Store(disk);
       restored.signIn('owner@demo.in');
       expect(restored.products.single.stock, 20);
+      restored.saveRider('Test rider', '9000000099');
+      restored.assign(restored.orders.first, restored.riders.first);
       for (int i = 0; i < 4; i++) {
         restored.advance(restored.orders.single);
       }
@@ -55,7 +57,7 @@ void main() {
       restored.signOut();
       restored.signIn('9000000000');
       expect(restored.myOrders.single['stage'], 3);
-      expect(restored.points, 54);
+      expect(restored.points, 60);
       restored.rate('1', 4, 'Fresh');
       restored.rate('1', 5, 'Very fresh');
       expect(restored.reviews.length, 1);
@@ -114,7 +116,7 @@ void main() {
         'id': '2',
       });
       s.address = '2';
-      s.slot = 'Tomorrow';
+      s.schedule(DateTime.now().add(const Duration(days: 1)));
       expect(s.checkout(), isNull);
       s.change(s.bag.single, -1);
       final order = s.checkout()!;

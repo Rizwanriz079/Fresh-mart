@@ -7,8 +7,17 @@ class ShopForm extends StatefulWidget {
 }
 
 class _ShopFormState extends State<ShopForm> {
-  late String name = context.store.shop['name'] ?? '',
-      street = context.store.shop['street'] ?? '';
+  late String name = context.store.shop['name'] ?? '';
+  late final addressController = TextEditingController(
+    text: context.store.shop['street'] ?? pin?.addressText ?? '',
+  );
+  String get street => addressController.text;
+  @override
+  void dispose() {
+    addressController.dispose();
+    super.dispose();
+  }
+
   late Pin? pin = context.store.zone?.store;
   late String district = pin?.district ?? 'Malappuram';
   late int radius = context.store.zone?.radius ?? 5;
@@ -39,13 +48,7 @@ class _ShopFormState extends State<ShopForm> {
           initial: name,
           icon: Icons.store_outlined,
         ),
-        field(
-          'Shop address',
-          (v) => street = v,
-          initial: street,
-          icon: Icons.place_outlined,
-        ),
-
+        PinAddressField(addressController, pin, shop: true),
         DropdownButtonFormField<String>(
           initialValue: district,
           decoration: const InputDecoration(labelText: 'Kerala district'),
@@ -55,7 +58,10 @@ class _ShopFormState extends State<ShopForm> {
           ],
           onChanged: (v) => setState(() {
             district = v!;
-            if (pin?.district != district) pin = null;
+            if (pin?.district != district) {
+              if (street == pin?.addressText) addressController.clear();
+              pin = null;
+            }
           }),
         ),
         gap,
@@ -80,7 +86,12 @@ class _ShopFormState extends State<ShopForm> {
                 ),
               ),
             );
-            if (mounted && result != null) setState(() => pin = result);
+            if (mounted && result != null)
+              setState(() {
+                if (street.trim().isEmpty || street == pin?.addressText)
+                  addressController.text = result.addressText;
+                pin = result;
+              });
           },
           outline: true,
           icon: Icons.pin_drop_outlined,
@@ -121,129 +132,239 @@ class _ShopFormState extends State<ShopForm> {
 
 class Dashboard extends StatelessWidget {
   const Dashboard({super.key});
+
   @override
   Widget build(BuildContext context) {
     final s = context.watch<Store>();
-    final pending = s.orders.where((o) => o['stage'] < 3).length;
+    if (!s.admin) return page('Super admin', [hint('Owner access required')]);
+    final active = s.orders.where((o) => o['stage'] < 3).toList();
     final sales = s.orders
         .where((o) => o['stage'] == 3)
-        .fold<int>(0, (n, o) => n + (o['total'] as int));
-    return page(
-      'Super admin',
-      [
-        Container(
-          padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-            borderRadius: radius,
-            gradient: const LinearGradient(colors: [Color(0xff004d2a), green]),
+        .fold<int>(0, (sum, o) => sum + (o['total'] as int));
+    final wide = MediaQuery.sizeOf(context).width >= 900;
+    final management = panel(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          title('Manage shop', 18),
+          gap,
+          action(
+            'Add a product',
+            () => context.open(const ProductForm()),
+            icon: Icons.add,
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.storefront, color: Colors.white, size: 32),
-                  space,
-                  Expanded(
-                    child: Text(
-                      s.shop['name'],
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 21,
-                      ),
+          link(
+            'Delivery team',
+            Icons.delivery_dining,
+            () => context.open(const DeliveryTeam()),
+            '${s.availableRiders.length} available • ${s.riders.length} registered',
+          ),
+          link(
+            'Add delivery rider',
+            Icons.person_add_alt,
+            () => context.open(const RiderForm()),
+          ),
+          link(
+            'Orders',
+            Icons.inventory_2_outlined,
+            () => context.open(const Orders()),
+            '${active.length} active • ${active.where((o) => o['rider'] == null).length} awaiting rider',
+          ),
+          link(
+            'Product reviews',
+            Icons.star_outline,
+            () => context.open(const Reviews()),
+          ),
+          link(
+            'Customer requests',
+            Icons.support_agent,
+            () => context.open(const Requests()),
+          ),
+          link(
+            'Order discount',
+            Icons.percent,
+            () => context.open(const OrderOffer()),
+            s.offerLabel,
+          ),
+          link(
+            'Shop settings',
+            Icons.tune,
+            () => context.open(const ShopForm()),
+            s.shop['street'],
+          ),
+          const Divider(),
+          link('Shop as guest', Icons.shopping_bag_outlined, () {
+            s.signOut();
+            context.root(const Location());
+          }, 'Signs out of super admin'),
+        ],
+      ),
+    );
+    final operations = [
+      panel(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            section(
+              'Active deliveries',
+              more: 'All orders',
+              tap: () => context.open(const Orders()),
+            ),
+            if (active.isEmpty) hint('New orders will appear here.'),
+            for (final o in active.take(5))
+              link(
+                "#${o['id']} • ${o['name']}",
+                o['mode'] == 'instant' ? Icons.bolt : Icons.schedule,
+                () => context.open(OrderDetails(o)),
+                "${o['slot']}\n${stages[o['stage']]} • ${o['rider']?['name'] ?? 'Assign rider'}",
+              ),
+          ],
+        ),
+      ),
+      gap,
+      panel(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            section('Inventory'),
+            hint(
+              '${s.products.length} products • ${s.products.where((p) => p.stock <= 5).length} with 5 or fewer left',
+            ),
+            gap,
+            if (s.products.isEmpty)
+              hint('Add your first product to open the shelves.'),
+            for (final p in s.products)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: photo(p.image, width: 56, height: 48),
+                title: title(p.name, 16),
+                subtitle: hint('₹${p.price} / ${p.unit} • ${p.stock} left'),
+                trailing: const Icon(Icons.edit_outlined),
+                onTap: () => context.open(ProductForm(item: p)),
+              ),
+          ],
+        ),
+      ),
+    ];
+    return Scaffold(
+      backgroundColor: const Color(0xfff5f8f5),
+      appBar: AppBar(
+        title: const Text('Super admin'),
+        actions: [
+          IconButton(
+            tooltip: 'Sign out',
+            onPressed: context.logout,
+            icon: const Icon(Icons.logout),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1340),
+            child: ListView(
+              padding: EdgeInsets.all(wide ? 28 : 14),
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(18),
+                  decoration: BoxDecoration(
+                    borderRadius: radius,
+                    gradient: const LinearGradient(
+                      colors: [Color(0xff003f30), green],
                     ),
                   ),
-                  Switch(
-                    value: s.shop['open'],
-                    onChanged: (v) {
-                      s.shop['open'] = v;
-                      s.save();
-                    },
-                    activeThumbColor: Colors.white,
-                  ),
-                ],
-              ),
-              Text(
-                "${s.shop['open'] ? 'Open' : 'Closed'}  •  ${s.zone == null ? 'Set shop pin' : '${s.zone!.store.district} • ${s.zone!.radius} km'}",
-                style: const TextStyle(color: Colors.white),
-              ),
-              gap,
-              const Divider(color: Colors.white30),
-              gap,
-              Wrap(
-                spacing: 28,
-                runSpacing: 12,
-                children: [
-                  for (final stat in [
-                    '₹$sales\nDelivered',
-                    '$pending\nActive',
-                    '${s.products.length}\nProducts',
-                  ])
-                    Text(
-                      stat,
-                      style: const TextStyle(
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.storefront,
                         color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        height: 1.6,
+                        size: 32,
                       ),
-                    ),
+                      space,
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              s.shop['name'],
+                              style: const TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white,
+                              ),
+                            ),
+                            Text(
+                              "${s.shop['open'] ? 'Open' : 'Closed'} • ${s.zone?.store.district ?? 'Set shop pin'} • ${s.zone?.radius ?? 0} km",
+                              style: const TextStyle(color: Colors.white),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Switch(
+                        value: s.shop['open'],
+                        onChanged: (v) {
+                          s.shop['open'] = v;
+                          s.save();
+                        },
+                        activeThumbColor: Colors.white,
+                      ),
+                    ],
+                  ),
+                ),
+                gap,
+                LayoutBuilder(
+                  builder: (_, size) {
+                    final columns = wide ? 4 : 2;
+                    return Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [
+                        for (final stat in [
+                          ('Delivered sales', '₹$sales'),
+                          ('Active orders', '${active.length}'),
+                          ('Auto discounts', '₹${s.automaticSavings}'),
+                          ('Points redeemed', '₹${s.rewardsGiven}'),
+                        ])
+                          SizedBox(
+                            width:
+                                (size.maxWidth - 10 * (columns - 1)) / columns,
+                            child: panel(
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [hint(stat.$1), title(stat.$2, 21)],
+                              ),
+                              padding: 12,
+                            ),
+                          ),
+                      ],
+                    );
+                  },
+                ),
+                gap,
+                if (wide)
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(width: 320, child: management),
+                      const SizedBox(width: 20),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: operations,
+                        ),
+                      ),
+                    ],
+                  )
+                else ...[
+                  management,
+                  gap,
+                  ...operations,
                 ],
-              ),
-            ],
+              ],
+            ),
           ),
         ),
-        gap,
-        action(
-          'Add a product',
-          () => context.open(const ProductForm()),
-          icon: Icons.add,
-        ),
-        link(
-          'Orders',
-          Icons.inventory_2_outlined,
-          () => context.open(const Orders()),
-          'Pack and update deliveries',
-        ),
-        link(
-          'Product reviews',
-          Icons.star_outline,
-          () => context.open(const Reviews()),
-        ),
-        link(
-          'Customer requests',
-          Icons.support_agent,
-          () => context.open(const Requests()),
-        ),
-        link(
-          'Shop settings',
-          Icons.tune,
-          () => context.open(const ShopForm()),
-          s.shop['street'],
-        ),
-        link('Shop as guest', Icons.shopping_bag_outlined, () {
-          s.signOut();
-          context.root(const Location());
-        }, 'Signs out of super admin'),
-        section('Inventory'),
-        if (s.products.isEmpty)
-          empty(
-            'Add your first product to open the shelves.',
-            Icons.local_grocery_store_outlined,
-          ),
-        for (final p in s.products)
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: photo(p.image, width: 60, height: 50),
-            title: title(p.name, 16),
-            subtitle: hint('₹${p.price} / ${p.unit}  •  ${p.stock} left'),
-            trailing: const Icon(Icons.edit_outlined),
-            onTap: () => context.open(ProductForm(item: p)),
-          ),
-      ],
-      actions: [
-        IconButton(onPressed: context.logout, icon: const Icon(Icons.logout)),
-      ],
+      ),
     );
   }
 }
@@ -349,4 +470,108 @@ class _ProductFormState extends State<ProductForm> {
       context.back();
     }, icon: Icons.check),
   );
+}
+
+class OrderOffer extends StatefulWidget {
+  const OrderOffer({super.key});
+  @override
+  State<OrderOffer> createState() => _OrderOfferState();
+}
+
+class _OrderOfferState extends State<OrderOffer> {
+  late final initialMinimum = context.store.offerMinimum.toString();
+  late final initialRate = context.store.offerRate.toString();
+  late int minimum = int.parse(initialMinimum);
+  late int rate = int.parse(initialRate);
+  late bool points = context.store.pointsOnly;
+  @override
+  Widget build(BuildContext context) {
+    final store = context.store;
+    if (!store.admin)
+      return page('Order discount', [hint('Shop owner access required.')]);
+    final valid =
+        minimum >= 1 &&
+        minimum <= 999999 &&
+        rate >= 1 &&
+        rate <= 100 &&
+        minimum * rate >= 100;
+    final saving = minimum * rate ~/ 100;
+    return page(
+      'Order discount',
+      [
+        title('When should customers save?'),
+        gap,
+        hint(
+          'Use the value of items before delivery fees. The minimum itself qualifies.',
+        ),
+        gap,
+        field(
+          'Minimum order (₹)',
+          (v) => setState(() => minimum = int.tryParse(v.trim()) ?? 0),
+          initial: initialMinimum,
+          type: TextInputType.number,
+        ),
+        field(
+          'Discount (%)',
+          (v) => setState(() => rate = int.tryParse(v.trim()) ?? 0),
+          initial: initialRate,
+          type: TextInputType.number,
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Require reward points'),
+          subtitle: Text(
+            points
+                ? 'Customers with 100+ points can redeem 10 points per ₹1, up to the discount limit.'
+                : 'Apply automatically to every qualifying order. No points are spent.',
+          ),
+          value: points,
+          onChanged: (v) => setState(() => points = v),
+        ),
+        gap,
+        if (valid)
+          panel(
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                title('Customer preview', 16),
+                gap,
+                hint('₹${minimum - 1} of items • No discount'),
+                money('Items', minimum),
+                money(points ? 'Maximum savings' : '$rate% off', -saving),
+                const Divider(),
+                money(
+                  points ? 'With enough points' : 'After discount',
+                  minimum - saving,
+                  bold: true,
+                ),
+              ],
+            ),
+            color: mint,
+          )
+        else
+          const Text(
+            'Enter ₹1–999999 and 1–100% in whole numbers. The minimum order must save at least ₹1.',
+            style: TextStyle(color: Colors.deepOrange),
+          ),
+        gap,
+        hint(
+          'Changes apply to new orders. Existing orders keep their original prices.',
+        ),
+      ],
+      bottom: action(
+        'Save discount',
+        valid
+            ? () {
+                store.setOffer(
+                  minimum: minimum,
+                  rate: rate,
+                  requirePoints: points,
+                );
+                context.back();
+              }
+            : null,
+      ),
+    );
+  }
 }

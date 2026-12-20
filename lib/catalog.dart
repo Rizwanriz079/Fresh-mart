@@ -224,8 +224,8 @@ class OfferBanner extends StatelessWidget {
                     ),
                   ),
                   gap,
-                  const Text(
-                    '10% off from ₹500\nUse FRESH10',
+                  Text(
+                    context.watch<Store>().offerLabel,
                     style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
                   ),
                   const SizedBox(height: 6),
