@@ -67,7 +67,7 @@ void main() {
     expect(s.admin, true);
     expect(s.shop['street'], 'Main Road');
     expect(s.products.length, 9);
-    // The discount settings put inventory below the first dashboard viewport.
+    // Inventory follows the management and active delivery panels on phones.
     await t.scrollUntilVisible(
       find.text('Tomato'),
       240,
@@ -77,6 +77,12 @@ void main() {
     await enter(0, 'Local tomato');
     await enter(1, '55');
     await tap('Save product');
+    // Scroll back from the inventory to the shop controls.
+    await t.scrollUntilVisible(
+      find.text('Shop as guest'),
+      -240,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tap('Shop as guest');
     // Simulate native GPS responses while exercising the actual Flutter UI.
     var fix = outside;
